@@ -6,6 +6,7 @@ const {createRenderer}=require('./render.cjs');
 const foremanLines=require('./foreman-lines.cjs');
 const {createPlatform,createAdClock,creditGold,rewardGold}=require('./yandex.cjs');
 const {initVK,canRewardVK}=require('./vk.cjs');
+const {createVkSave}=require('./vk-save.cjs');
 const $=id=>document.getElementById(id);
 const assetBase=new URL('.',document.currentScript?.src||document.baseURI);
 const renderer=createRenderer($('canvas'));
@@ -30,8 +31,15 @@ const duration=n=>`${Math.floor(n/3600)}:${String(Math.floor(n/60)%60).padStart(
 let sdk, cloud, cloudClock=0, lastCloud, cloudPending=false, externalPaused=false, playing=false;
 const adClock=createAdClock();
 let platform=createPlatform();
-function save(){available=store(state);}
+const vkUser=document.documentElement.hasAttribute('data-vk')?new URLSearchParams(location.search).get('vk_user_id'):null;
+let vkSave;
+if(/^[1-9]\d*$/.test(vkUser??'')&&window.vkBridge?.isEmbedded()){
+  state=fresh();zone=state.frontier;
+  vkSave=createVkSave(window.vkBridge,vkUser,validate,{getItem:key=>localStorage.getItem(key),setItem:(key,value)=>localStorage.setItem(key,value)});
+}
+function save(){if(vkSave)vkSave.save(state);else available=store(state);}
 async function saveCloud(flush=false){
+  if(vkSave){vkSave.save(state);return vkSave.flush();}
   if(!cloud)return;
   if(cloudPending)return;
   const snapshot=JSON.stringify(state);
@@ -327,7 +335,7 @@ function settings(){
       modal(text('Заменить сохранение?','Replace save?'),node('p',text('Текущая кампания будет заменена выбранным файлом.','The selected file will replace the current campaign.')),actions(button(text('Назад','Back'),settings),button(text('Заменить','Replace'),()=>{run=null;paused=false;state=incoming;zone=state.frontier;close();changed();},false,'primary')));
     }catch{notice(text('Не удалось прочитать сохранение','Could not read this save'));}
   };
-  modal(text('Настройки','Settings'),list,node('p',available?text('Сохранение хранится в этом браузере.','Your save is stored in this browser.'):text('Хранилище недоступно. Скачай копию перед выходом.','Storage is unavailable. Export a copy before leaving.'),'muted'),actions(button(text('Экспорт','Export'),download),button(text('Импорт','Import'),()=>input.click()),button(text('Готово','Done'),()=>{close();if(run&&!run.done)paused=false;},false,'primary')));
+  modal(text('Настройки','Settings'),list,node('p',vkSave?text('Прогресс привязан к аккаунту ВКонтакте.','Your progress is linked to your VK account.'):available?text('Сохранение хранится в этом браузере.','Your save is stored in this browser.'):text('Хранилище недоступно. Скачай копию перед выходом.','Storage is unavailable. Export a copy before leaving.'),'muted'),actions(button(text('Экспорт','Export'),download),button(text('Импорт','Import'),()=>input.click()),button(text('Готово','Done'),()=>{close();if(run&&!run.done)paused=false;},false,'primary')));
 }
 function launch(){
   if(run||platform.busy||externalPaused)return;
@@ -532,7 +540,12 @@ async function start(){
       sdk.on?.('game_api_pause',()=>{externalPaused=true;clearMovement();syncAudio();syncGameplay();});
       sdk.on?.('game_api_resume',()=>{externalPaused=false;syncAudio();syncGameplay();});
       const setupCloud=async()=>{
-        if(sdk.isVK){sdk.enableInterstitial();return;}
+        if(sdk.isVK){
+          sdk.enableInterstitial();
+          const campaign=await vkSave?.restore();
+          if(campaign){state=campaign;zone=state.frontier;}
+          return;
+        }
         const player=await sdk.getPlayer();
         if(!player.isAuthorized())return;
         const {campaign}=await player.getData(['campaign']);
@@ -2275,5 +2288,55 @@ function canRewardVK(run){
 }
 
 module.exports={initVK,canRewardVK};
+
+},
+"./vk-save.cjs": function(module,exports,require){
+const KEY='campaign_v1';
+
+function createVkSave(bridge,user,validate,storage){
+  const localKey=`to-the-core-vk-${user}`;
+  let latest, synced='', loaded=false, pending;
+  function parse(raw){
+    const save=JSON.parse(raw);
+    if(!Number.isSafeInteger(save.updated)||save.updated<1)throw Error('VK save timestamp');
+    return {updated:save.updated,state:validate(save.state)};
+  }
+  function local(raw){try{storage.setItem(localKey,raw);}catch{}}
+  async function restore(){
+    try{latest=parse(storage.getItem(localKey));}catch{}
+    try{
+      const {keys}=await bridge.send('VKWebAppStorageGet',{keys:[KEY]});
+      const raw=keys.find(entry=>entry.key===KEY)?.value;
+      if(raw){
+        const remote=parse(raw);
+        synced=JSON.stringify(remote.state);
+        if(!latest||remote.updated>=latest.updated){latest=remote;local(JSON.stringify(remote));}
+      }
+      loaded=true;
+    }catch{}
+    return latest?.state;
+  }
+  function save(state){
+    // Save times as whole seconds to fit VK Storage without dropping victory history.
+    const compact={...state,levels:undefined,seconds:Math.floor(state.seconds),history:state.history.map(Math.floor)};
+    if(JSON.stringify(compact)===JSON.stringify(latest?.state))return;
+    latest={updated:Math.max(Date.now(),(latest?.updated??0)+1),state:compact};
+    local(JSON.stringify(latest));
+  }
+  async function flush(){
+    if(!loaded||pending||!latest)return;
+    const current=latest;
+    const state=JSON.stringify(current.state);
+    const value=JSON.stringify(current);
+    if(state===synced||value.length>2236)return;
+    pending=(async()=>{
+      try{if((await bridge.send('VKWebAppStorageSet',{key:KEY,value})).result===true)synced=state;}catch{}
+    })();
+    try{await pending;}finally{pending=null;}
+  }
+  return {restore,save,flush};
+}
+
+module.exports={createVkSave};
 
 }}; const cache={}; function require(id){if(!cache[id]){const module={exports:{}};cache[id]=module;modules[id](module,module.exports,require);}return cache[id].exports;} require('./main.cjs'); })();
