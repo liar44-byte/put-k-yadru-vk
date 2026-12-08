@@ -5,7 +5,7 @@ const {createRun,step,aim,steer,cast}=require('./mine.cjs');
 const {createRenderer}=require('./render.cjs');
 const foremanLines=require('./foreman-lines.cjs');
 const {createPlatform,createAdClock,creditGold,rewardGold}=require('./yandex.cjs');
-const {initVK}=require('./vk.cjs');
+const {initVK,canRewardVK}=require('./vk.cjs');
 const $=id=>document.getElementById(id);
 const assetBase=new URL('.',document.currentScript?.src||document.baseURI);
 const renderer=createRenderer($('canvas'));
@@ -366,7 +366,7 @@ function results(){
   rewardStatus.setAttribute('role','status');
   rewardStatus.hidden=true;
   const back=button(text('В мастерскую','Return to workshop'),returnWorkshop,false,'primary');
-  const eligible=run.earned>0&&run.goldMultiplier!==3&&!platform.owned;
+  const eligible=run.earned>0&&run.goldMultiplier!==3&&!platform.owned&&(!sdk?.isVK||canRewardVK(run));
   const triple=eligible&&(platform.rewarded||sdk?.isVK)?button(text('Смотреть рекламу: ×3 к золоту','Watch an ad: ×3 gold'),async()=>{
     if(platform.busy||ended.rewarded||run!==ended)return;
     triple.disabled=true;back.disabled=true;rewardStatus.hidden=true;
@@ -2245,7 +2245,7 @@ async function initVK(bridge){
         async getPurchases(){return (await entitlement()).owned?[{productID:'gold_x3_forever'}]:[];},
         async getCatalog(){
           const {price}=await entitlement();
-          return Number.isSafeInteger(price)&&price>0?[{id:'gold_x3_forever',price:`${price} ${new Intl.PluralRules('ru').select(price)==='one'?'голос':new Intl.PluralRules('ru').select(price)==='few'?'голоса':'голосов'}`}]:[];
+          return Number.isSafeInteger(price)&&price===25?[{id:'gold_x3_forever',price:'25 голосов'}]:[];
         },
         async purchase({id}){
           await bridge.send('VKWebAppShowOrderBox',{type:'item',item:id});
@@ -2266,6 +2266,10 @@ async function initVK(bridge){
     enableInterstitial(){adv.showFullscreenAdv=({callbacks})=>show('interstitial',callbacks);},
   };
 }
-module.exports={initVK};
+function canRewardVK(run){
+  return run.done&&!run.exited&&Boolean(run.cleared||run.win||run.hp<=0);
+}
+
+module.exports={initVK,canRewardVK};
 
 }}; const cache={}; function require(id){if(!cache[id]){const module={exports:{}};cache[id]=module;modules[id](module,module.exports,require);}return cache[id].exports;} require('./main.cjs'); })();
