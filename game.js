@@ -2233,7 +2233,11 @@ async function initVK(bridge){
     })();
   }
   const entitlement=async()=>{
-    const response=await fetch('/api/entitlement'+location.search,{cache:'no-store'});
+    const endpoint=document.querySelector('meta[name="vk-entitlement-url"]')?.content;
+    if(!endpoint)throw Error('VK payments are not configured');
+    const url=new URL(endpoint,location.href);
+    url.search=location.search;
+    const response=await fetch(url,{cache:'no-store',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer'});
     if(!response.ok)throw Error('VK entitlement');
     return response.json();
   };
